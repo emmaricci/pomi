@@ -2,7 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Browser tab icon, home screen icons and "open like an app" settings -->
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="pomì">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#24656c">
 <title>pomì</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -34,6 +43,7 @@
   #start { border-radius: 40px; min-width: 160px; padding: 12px; font-size: 24px; font-weight: 700; }
 
   /* ---------- Icon buttons ---------- */
+  .icon[hidden] { display: none; }
   .icon { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 12px; }
   .icon:hover { background: rgba(255,255,255,.18); }
   .icon svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
@@ -70,6 +80,41 @@
 
   #toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #111; padding: 10px 16px; border-radius: 10px; font-size: 14px; z-index: 3; }
   #toast:empty { display: none; }
+
+  /* ---------- Phones: held upright, or sideways (short screen) ---------- */
+  .icon, .pill, #start { touch-action: manipulation; }   /* no double-tap zoom */
+
+  @media (max-width: 700px) {
+    body { height: 100dvh; }                             /* accounts for the mobile address bar */
+    #brand { top: calc(8px + env(safe-area-inset-top)); left: 20px; font-size: 46px; }
+    #topbar { top: calc(14px + env(safe-area-inset-top)); right: 12px; }
+    main { gap: 18px; padding-bottom: 150px; }           /* leaves room for the player */
+    .modes { gap: 8px; }
+    .pill { padding: 9px 13px; font-size: 15px; white-space: nowrap; }
+    #time { font-size: 27vw; }
+    /* buttons centred along the bottom, player just above them */
+    #bottombar { left: 0; right: 0; justify-content: center; gap: 28px; bottom: calc(12px + env(safe-area-inset-bottom)); }
+    #player { left: 16px; right: 16px; width: auto; bottom: calc(68px + env(safe-area-inset-bottom)); }
+    #player iframe { height: 80px; }                     /* Spotify's compact size */
+    #player.collapsed { left: -9999px; right: auto; width: 340px; }
+    .panel { top: calc(70px + env(safe-area-inset-top)); left: 16px; right: 16px; width: auto; max-height: calc(100dvh - 160px); }
+    #toast { bottom: auto; top: calc(76px + env(safe-area-inset-top)); width: max-content; max-width: 90vw; }
+  }
+
+  @media (max-height: 500px) and (orientation: landscape) {
+    body { height: 100dvh; }
+    #brand { top: 4px; left: max(20px, env(safe-area-inset-left)); font-size: 38px; }
+    #topbar { top: 8px; }
+    main { gap: 10px; }
+    .pill { padding: 6px 14px; font-size: 14px; }
+    #time { font-size: 32vh; }
+    #start { padding: 8px; font-size: 19px; }
+    #bottombar { bottom: 8px; }
+    #player { left: max(16px, env(safe-area-inset-left)); bottom: 8px; width: 240px; }
+    #player iframe { height: 80px; }
+    #player.collapsed { left: -9999px; }
+    .panel { top: 56px; max-height: calc(100dvh - 68px); }
+  }
 </style>
 </head>
 <body>
@@ -147,6 +192,9 @@ const CONFIG = {
   backgrounds: [           // image files next to index.html, or direct web links
     "background.jpg"
   ],
+  portrait: {              // optional upright version of an image, used on vertical screens
+    "background.jpg": "background-portrait.jpg"
+  },
   spotifyPlaylist: "https://open.spotify.com/playlist/4YGmd4SahlZnHaPaOqzWhZ"
 };
 
@@ -304,7 +352,9 @@ function setBackground(i) {
   if (!CONFIG.backgrounds.length) { $("#thumbs").textContent = "No images added yet."; return; }
   settings.bg = i < CONFIG.backgrounds.length ? i : 0;
   saveSettings();
-  $("#bg").style.backgroundImage = `url("${CONFIG.backgrounds[settings.bg]}")`;
+  const image = CONFIG.backgrounds[settings.bg];
+  const upright = window.matchMedia("(orientation: portrait)").matches && CONFIG.portrait[image];
+  $("#bg").style.backgroundImage = `url("${upright || image}")`;
   $("#thumbs").replaceChildren(...CONFIG.backgrounds.map((url, n) => {
     const b = document.createElement("button");
     b.style.backgroundImage = `url("${url}")`;
@@ -358,6 +408,10 @@ document.addEventListener("keydown", e => {
 });
 
 /* ---------- Start up ---------- */
+// Swap the image when a phone is rotated
+window.matchMedia("(orientation: portrait)").addEventListener("change", () => setBackground(settings.bg));
+// iPhones do not allow web pages to go fullscreen, so hide that button there
+if (!document.fullscreenEnabled) $("#full").hidden = true;
 $("#brand").textContent = CONFIG.name;
 setBackground(settings.bg);
 setupSpotify();
