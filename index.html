@@ -55,7 +55,7 @@
   /* ---------- Pop-up panels (stats and settings) ---------- */
   .panel {
     position: fixed; top: 84px; right: 32px; width: 340px; max-height: calc(100vh - 110px); overflow: auto;
-    background: rgba(12,12,18,.93); border-radius: 20px; padding: 22px; z-index: 2;
+    background: rgba(12,12,18,.98); border-radius: 20px; padding: 22px; z-index: 2;
   }
   .panel[hidden] { display: none; }
   .panel h2 { font-size: 18px; margin-bottom: 14px; }
@@ -71,6 +71,21 @@
   #thumbs { display: flex; flex-wrap: wrap; gap: 8px; }
   #thumbs button { width: 66px; height: 44px; border-radius: 8px; background: center / cover #555; }
   #thumbs button.active { outline: 2px solid #fff; }
+
+  /* ---------- Stats: week/month tabs, calendar, sync ---------- */
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .tab { padding: 5px 14px; border: 1px solid #777; border-radius: 20px; }
+  .tab.active { background: #fff; color: #111; }
+  .row .tab { flex: 1; }
+  .cal { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; font-variant-numeric: tabular-nums; }
+  .cal > div { min-height: 46px; border-radius: 6px; padding: 3px 0; font-size: 12px; background: rgba(255,255,255,.06); }
+  .cal > div.head, .cal > div.blank { background: none; min-height: 0; }
+  .cal > div.today { outline: 1.5px solid #fff; }
+  .cal small { display: block; opacity: .55; font-size: 10px; }
+  .cal b { display: block; font-size: 13px; }
+  #sync { border-top: 1px solid #444; margin-top: 16px; padding-top: 14px; }
+  #sync input { flex: 1; min-width: 0; padding: 6px 10px; background: transparent; border: 1px solid #777; border-radius: 8px; }
+  [hidden] { display: none !important; }
 
   /* ---------- Spotify player, bottom left ---------- */
   #player { position: fixed; left: 32px; bottom: 28px; width: 340px; }
@@ -160,13 +175,42 @@
 </div>
 
 <section class="panel" id="stats" hidden>
-  <h2>This week</h2>
-  <table>
-    <thead><tr><th>Day</th><th>Pomodoros</th><th>Breaks</th></tr></thead>
-    <tbody></tbody>
-    <tfoot></tfoot>
-  </table>
-  <p class="note">Only timers that run to zero are counted. Clears every Monday.</p>
+  <div class="row">
+    <button class="tab active" data-view="week">Week</button>
+    <button class="tab" data-view="month">Month</button>
+  </div>
+
+  <div id="weekView">
+    <table>
+      <thead><tr><th>Day</th><th>Focus</th><th>Break</th></tr></thead>
+      <tbody></tbody>
+      <tfoot></tfoot>
+    </table>
+  </div>
+
+  <div id="monthView" hidden>
+    <div class="row">
+      <button class="icon" id="prevMonth" aria-label="Previous month">&#8249;</button>
+      <h2 id="monthName" style="margin:0"></h2>
+      <button class="icon" id="nextMonth" aria-label="Next month">&#8250;</button>
+    </div>
+    <div class="cal" id="cal"></div>
+    <p class="note" id="monthTotal"></p>
+  </div>
+
+  <p class="note">Hours are decimals: 1.25 h is 1 hour 15 minutes. In the month view, the large number is focus and the small one is break.</p>
+
+  <div id="sync">
+    <form class="row" id="loginForm">
+      <input id="userId" placeholder="your user ID" autocomplete="username" autocapitalize="none" spellcheck="false" aria-label="User ID">
+      <button class="tab" style="flex:none">log in</button>
+    </form>
+    <div class="row" id="loggedIn" hidden>
+      <span id="who"></span>
+      <button class="tab" id="logout" style="flex:none">log out</button>
+    </div>
+    <p class="note" id="syncStatus"></p>
+  </div>
 </section>
 
 <section class="panel" id="settings" hidden>
@@ -195,7 +239,10 @@ const CONFIG = {
   portrait: {              // optional upright version of an image, used on vertical screens
     "background.jpg": "background-portrait.jpg"
   },
-  spotifyPlaylist: "https://open.spotify.com/playlist/4YGmd4SahlZnHaPaOqzWhZ"
+  spotifyPlaylist: "https://open.spotify.com/playlist/4YGmd4SahlZnHaPaOqzWhZ",
+  // Sync across devices: paste these two values from your Firebase project.
+  // They are safe to publish; the database rules decide what is allowed.
+  firebase: { projectId: "", apiKey: "" }
 };
 
 /* ---------- Small helpers ---------- */
@@ -218,53 +265,160 @@ const settings = Object.assign(
 );
 const saveSettings = () => save("pomo-settings", settings);
 
-/* ---------- Weekly stats ---------- */
+/* ---------- Time tracking ---------- */
 // Local date as YYYY-MM-DD (toISOString would use UTC and shift late nights to the next day)
 const dateKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-function mondayOf(date) {
-  const d = new Date(date);
-  d.setHours(12, 0, 0, 0);                        // noon avoids daylight saving edge cases
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); // getDay(): Sunday = 0, so shift to Monday = 0
-  return d;
+
+// Each log is { "YYYY-MM-DD": { p: focus seconds, b: break seconds } }.
+// A log holds only what THIS device recorded, one log per user ID ("" = not logged in).
+// Totals add the other devices' logs on top, so nothing is ever counted twice.
+let userId = load("pomo-user", "");
+let deviceId = load("pomo-device", "");
+if (!deviceId) { deviceId = Math.random().toString(36).slice(2, 12); save("pomo-device", deviceId); }
+let otherDevices = load("pomo-others:" + userId, []);   // last copy fetched from the cloud
+
+const readLog = () => load("pomo-log:" + userId, {});
+function addTime(type, seconds, when) {                  // type is "p" (focus) or "b" (break)
+  const log = readLog();
+  const day = log[dateKey(when)] ??= { p: 0, b: 0 };
+  day[type] += seconds;
+  save("pomo-log:" + userId, log);
 }
-// Returns this week's record; anything saved for an earlier week is overwritten, so no history is kept
-function getStats() {
-  const week = dateKey(mondayOf(new Date()));
-  let stats = load("pomo-stats", null);
-  if (!stats || stats.week !== week) {
-    stats = { week, days: {} };
-    save("pomo-stats", stats);
+function dayTotal(key) {
+  const total = { p: 0, b: 0 };
+  for (const log of [readLog(), ...otherDevices]) {
+    total.p += log[key]?.p || 0;
+    total.b += log[key]?.b || 0;
   }
-  return stats;
+  return total;
 }
-function record(type, when) {                     // type is "pomodoros" or "breaks"
-  const stats = getStats();
-  // A timer that ended last week (laptop asleep over Sunday night) is not counted
-  if (dateKey(mondayOf(when)) !== stats.week) return;
-  const day = stats.days[dateKey(when)] ??= { pomodoros: 0, breaks: 0 };
-  day[type]++;
-  save("pomo-stats", stats);
+
+/* ---------- Sync (Firebase Firestore, through its web address, no library) ---------- */
+const cloudReady = Boolean(CONFIG.firebase.projectId && CONFIG.firebase.apiKey);
+const cloudUrl = (path, extra = "") =>
+  `https://firestore.googleapis.com/v1/projects/${CONFIG.firebase.projectId}/databases/(default)/documents/users/${path}?key=${CONFIG.firebase.apiKey}${extra}`;
+const status = text => $("#syncStatus").textContent = text;
+
+// Uploads this device's log, replacing its previous copy (safe to repeat)
+async function push() {
+  if (!cloudReady || !userId) return;
+  const log = readLog();
+  if (!Object.keys(log).length) return;
+  try {
+    const response = await fetch(cloudUrl(`${userId}/devices/${deviceId}`), {
+      method: "PATCH",
+      keepalive: true,                                   // lets the upload finish if the tab closes
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fields: { days: { stringValue: JSON.stringify(log) } } })
+    });
+    if (!response.ok) throw new Error(response.status);
+    status("Synced.");
+  } catch { status("Could not sync. Time is saved on this device and will upload later."); }
+}
+// Downloads what the other devices recorded
+async function pull() {
+  if (!cloudReady || !userId) return;
+  const askedFor = userId;
+  try {
+    const response = await fetch(cloudUrl(`${askedFor}/devices`, "&pageSize=100"));
+    if (!response.ok) throw new Error(response.status);
+    const { documents = [] } = await response.json();
+    if (askedFor !== userId) return;                     // user logged out or switched meanwhile
+    otherDevices = documents
+      .filter(doc => !doc.name.endsWith("/" + deviceId))
+      .map(doc => JSON.parse(doc.fields.days.stringValue));
+    save("pomo-others:" + userId, otherDevices);
+    renderStats();
+  } catch { status("Could not fetch time from your other devices."); }
+}
+
+function renderLogin() {
+  $("#loginForm").hidden = !cloudReady || Boolean(userId);
+  $("#loggedIn").hidden = !cloudReady || !userId;
+  $("#who").textContent = "Logged in as " + userId;
+  status(!cloudReady ? "Sync across devices is not set up yet."
+       : userId ? "" : "Pick an ID that is hard to guess. Anyone who types it can see and change your hours.");
+}
+function switchUser(id) {
+  userId = id;
+  save("pomo-user", id);
+  otherDevices = load("pomo-others:" + id, []);
+  renderLogin();
   renderStats();
 }
-function renderStats() {
-  const stats = getStats(), monday = mondayOf(new Date()), today = dateKey(new Date());
+$("#loginForm").onsubmit = async e => {
+  e.preventDefault();
+  const id = $("#userId").value.trim().toLowerCase();
+  if (!/^[a-z0-9_-]{6,40}$/.test(id)) return status("Use 6 to 40 letters, numbers, - or _.");
+  flush();
+  const anonymous = readLog();                           // time recorded before logging in
+  switchUser(id);
+  for (const [date, day] of Object.entries(anonymous))
+    for (const type of ["p", "b"]) addTime(type, day[type], new Date(date + "T12:00"));
+  save("pomo-log:", {});
+  await push();
+  await pull();
+};
+$("#logout").onclick = () => { flush(); push(); switchUser(""); };
+
+/* ---------- Week and month views ---------- */
+const hours = seconds => (seconds / 3600).toFixed(2);
+let shownMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+
+function renderWeek() {
+  const monday = new Date();
+  monday.setHours(12, 0, 0, 0);                           // noon avoids daylight saving edge cases
+  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
   let rows = "", p = 0, b = 0;
   for (let i = 0; i < 7; i++) {
     const d = new Date(monday);
     d.setDate(monday.getDate() + i);
-    const key = dateKey(d), day = stats.days[key] || { pomodoros: 0, breaks: 0 };
-    p += day.pomodoros; b += day.breaks;
-    rows += `<tr class="${key === today ? "today" : ""}"><td>${d.toLocaleDateString("en-US", { weekday: "short" })}</td><td>${day.pomodoros}</td><td>${day.breaks}</td></tr>`;
+    const t = dayTotal(dateKey(d));
+    p += t.p; b += t.b;
+    rows += `<tr class="${dateKey(d) === dateKey(new Date()) ? "today" : ""}"><td>${d.toLocaleDateString("en-US", { weekday: "short" })}</td><td>${hours(t.p)} h</td><td>${hours(t.b)} h</td></tr>`;
   }
   $("#stats tbody").innerHTML = rows;
-  $("#stats tfoot").innerHTML = `<tr><td>Week</td><td>${p}</td><td>${b}</td></tr>`;
+  $("#stats tfoot").innerHTML = `<tr><td>Week</td><td>${hours(p)} h</td><td>${hours(b)} h</td></tr>`;
 }
+function renderMonth() {
+  const year = shownMonth.getFullYear(), month = shownMonth.getMonth();
+  $("#monthName").textContent = shownMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+  let cells = ["M", "T", "W", "T", "F", "S", "S"].map(d => `<div class="head">${d}</div>`).join("");
+  cells += '<div class="blank"></div>'.repeat((shownMonth.getDay() + 6) % 7); // empty days before the 1st
+  let p = 0, b = 0;
+  const last = new Date(year, month + 1, 0).getDate();
+  for (let n = 1; n <= last; n++) {
+    const key = dateKey(new Date(year, month, n)), t = dayTotal(key);
+    p += t.p; b += t.b;
+    cells += `<div class="${key === dateKey(new Date()) ? "today" : ""}"><small>${n}</small>${t.p || t.b ? `<b>${hours(t.p)}</b><small>${hours(t.b)}</small>` : ""}</div>`;
+  }
+  $("#cal").innerHTML = cells;
+  $("#monthTotal").textContent = `Month total: ${hours(p)} h focus, ${hours(b)} h break`;
+}
+function renderStats() { renderWeek(); renderMonth(); }
+
+$$("[data-view]").forEach(tab => tab.onclick = () => {
+  $$("[data-view]").forEach(t => t.classList.toggle("active", t === tab));
+  $("#weekView").hidden = tab.dataset.view !== "week";
+  $("#monthView").hidden = tab.dataset.view !== "month";
+});
+$("#prevMonth").onclick = () => { shownMonth.setMonth(shownMonth.getMonth() - 1); renderMonth(); };
+$("#nextMonth").onclick = () => { shownMonth.setMonth(shownMonth.getMonth() + 1); renderMonth(); };
 
 /* ---------- Timer ---------- */
 let mode = "pomodoro";
 let remaining = settings.pomodoro * 60000;  // milliseconds left
 let endAt = null;                           // clock time when the timer finishes; null = paused
 let cycle = 0;                              // pomodoros since the page opened, for the long break
+let countedFrom = null;                     // start of the running time not yet logged
+
+// Logs the time run since the last call. Never counts past the end of the timer.
+function flush() {
+  if (!endAt) return;
+  const now = Math.min(Date.now(), endAt);
+  if (now > countedFrom) addTime(mode === "pomodoro" ? "p" : "b", (now - countedFrom) / 1000, new Date(now));
+  countedFrom = Math.max(countedFrom, now);
+}
 
 function render() {
   const secs = Math.ceil(remaining / 1000);
@@ -275,22 +429,24 @@ function render() {
   $$("[data-mode]").forEach(b => b.classList.toggle("active", b.dataset.mode === mode));
 }
 function setMode(next) {
+  if (endAt) { flush(); push(); }           // switching or resetting keeps the time already run
   mode = next; endAt = null;
   remaining = settings[mode] * 60000;
   render();
 }
 function toggle() {
-  if (endAt) { remaining = Math.max(0, endAt - Date.now()); endAt = null; }
-  else { endAt = Date.now() + remaining; unlockAudio(); }
+  if (endAt) { flush(); remaining = Math.max(0, endAt - Date.now()); endAt = null; push(); renderStats(); }
+  else { countedFrom = Date.now(); endAt = countedFrom + remaining; unlockAudio(); }
   render();
 }
 // Time is measured against the clock, so it stays accurate when the tab is in the background
 function tick() {
   if (!endAt) return;
   remaining = Math.max(0, endAt - Date.now());
+  if (Date.now() - countedFrom >= 30000) { flush(); renderStats(); }   // save every 30 seconds
   if (remaining > 0) return render();
-  const finished = mode, finishedAt = new Date(endAt);
-  record(finished === "pomodoro" ? "pomodoros" : "breaks", finishedAt);
+  const finished = mode;
+  flush(); endAt = null; push(); renderStats();
   if (settings.chime) chime();
   if (finished === "pomodoro") cycle++;
   if (settings.auto) setMode(finished !== "pomodoro" ? "pomodoro" : cycle % 4 === 0 ? "long" : "short");
@@ -298,6 +454,8 @@ function tick() {
   toast(finished === "pomodoro" ? "Pomodoro done. Time for a break." : "Break over. Back to it.");
 }
 setInterval(tick, 250);
+setInterval(() => { if (endAt) push(); }, 5 * 60000);       // upload during long sessions
+window.addEventListener("pagehide", () => { flush(); push(); });
 
 /* ---------- Chime (generated in the browser, no sound file needed) ---------- */
 let audio;
@@ -334,7 +492,11 @@ async function syncWakeLock() {
   }
   requesting = false;
 }
-document.addEventListener("visibilitychange", () => { syncWakeLock(); tick(); });
+document.addEventListener("visibilitychange", () => {
+  syncWakeLock(); tick();
+  if (document.visibilityState === "hidden") { flush(); push(); }
+  else pull();
+});
 
 /* ---------- Spotify ---------- */
 function setupSpotify() {
@@ -381,7 +543,7 @@ function openPanel(id) {                        // opens one panel, closes the o
   $$(".panel").forEach(p => p.hidden = true);
   $(id).hidden = !wasHidden;
 }
-$("#statsBtn").onclick = () => { renderStats(); openPanel("#stats"); };
+$("#statsBtn").onclick = () => { flush(); renderStats(); openPanel("#stats"); push(); pull(); };
 $("#settingsBtn").onclick = () => openPanel("#settings");
 // Clicking anywhere outside closes the panels
 document.addEventListener("click", e => {
@@ -416,7 +578,9 @@ $("#brand").textContent = CONFIG.name;
 setBackground(settings.bg);
 setupSpotify();
 syncWakeLock();
-getStats();   // clears last week's numbers on first visit of a new week
+renderLogin();
+renderStats();
+push(); pull();
 render();
 </script>
 </body>
