@@ -26,7 +26,9 @@
   }
   /* Background image sits behind everything and fades between choices */
   #bg { position: fixed; inset: 0; z-index: -1; background: center / cover no-repeat; transition: background-image .6s; }
-  #bg::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.18); } /* keeps text readable */
+  #bg::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.28); } /* keeps text readable */
+
+  #time, .modes, .controls, .corner { filter: drop-shadow(0 1px 8px rgba(0,0,0,.35)); }
 
   button, input { font: inherit; color: inherit; }
   button { cursor: pointer; background: none; border: 0; }
@@ -163,6 +165,9 @@
 
 <!-- Bottom right: music, keep-awake toggle, fullscreen -->
 <div class="corner" id="bottombar">
+  <button class="icon" id="shuffle" title="Shuffle background" aria-label="Shuffle background">
+    <svg viewBox="0 0 24 24"><path d="M3 7h3c5 0 7 10 12 10h3M3 17h3c5 0 7-10 12-10h3M18 4l3 3-3 3M18 14l3 3-3 3"/></svg>
+  </button>
   <button class="icon" id="musicBtn" title="Show or hide Spotify" aria-label="Show or hide Spotify">
     <svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></svg>
   </button>
@@ -233,16 +238,25 @@
    ===================================================================== */
 const CONFIG = {
   name: "pomì",            // site name, shown top left and in the browser tab
-  backgrounds: [           // image files next to index.html, or direct web links
-    "background.jpg"
+  // Photos you can shuffle through. "position" is the part kept in view when a
+  // screen crops the photo: left-right %, then top-bottom %.
+  backgrounds: [
+    { file: "background.jpg", portrait: "background-portrait.jpg", position: "50% 50%" },  // boats
+    { file: "backgrounds/IMG_6895.JPG", position: "35% 50%" },                              // snowy ski run
+    { file: "backgrounds/03E428B7-FB73-48C1-AFF5-A0CDE7E4D6B0.jpg", position: "40% 35%" },  // campus in snow
+    { file: "backgrounds/IMG_2340.JPG", position: "45% 50%" },                              // river and vineyards
+    { file: "backgrounds/IMG_7071.JPG", position: "40% 50%" },                              // glass pyramid
+    { file: "backgrounds/IMG_1340.JPG", position: "35% 50%" },                              // seaside village
+    { file: "backgrounds/7D6324FD-A6A7-453A-9167-FD666E799A86.JPG", position: "55% 50%" },  // meadow
+    { file: "backgrounds/A0DAD6B2-9F8F-4947-9E44-29EAF251A64D.JPG", position: "65% 50%" },  // beach chairs
+    { file: "backgrounds/37948A9E-FE94-4080-98AD-5720D8D7A6FD.JPG", position: "55% 50%" }   // turquoise lake
   ],
-  portrait: {              // optional upright version of an image, used on vertical screens
-    "background.jpg": "background-portrait.jpg"
-  },
+  // Which photo shows in each month, January to December (numbers count down the list above, from 0)
+  monthly: [1, 2, 3, 4, 5, 6, 7, 8, 0, 3, 4, 2],
   spotifyPlaylist: "https://open.spotify.com/playlist/4YGmd4SahlZnHaPaOqzWhZ",
   // Sync across devices: paste these two values from your Firebase project.
   // They are safe to publish; the database rules decide what is allowed.
-  firebase: { projectId: "", apiKey: "" }
+  firebase: { projectId: "pomi-901bf", apiKey: "AIzaSyAcnZY1mdpUosdDJ8cP8rgfx0rJkw-x1ns" }
 };
 
 /* ---------- Small helpers ---------- */
@@ -510,19 +524,36 @@ function setupSpotify() {
 }
 
 /* ---------- Background ---------- */
-function setBackground(i) {
-  if (!CONFIG.backgrounds.length) { $("#thumbs").textContent = "No images added yet."; return; }
-  settings.bg = i < CONFIG.backgrounds.length ? i : 0;
+// A photo picked by hand (shuffle or thumbnail) lasts until the month ends
+const thisMonth = () => `${new Date().getFullYear()}-${new Date().getMonth()}`;
+function currentBackground() {
+  if (settings.pick?.month === thisMonth() && CONFIG.backgrounds[settings.pick.index]) return settings.pick.index;
+  return CONFIG.monthly[new Date().getMonth()];
+}
+function showBackground() {
+  const index = currentBackground(), photo = CONFIG.backgrounds[index];
+  const upright = window.matchMedia("(orientation: portrait)").matches && photo.portrait;
+  $("#bg").style.backgroundImage = `url("${upright || photo.file}")`;
+  $("#bg").style.backgroundPosition = photo.position;
+  $$("#thumbs button").forEach((b, n) => b.classList.toggle("active", n === index));
+}
+function pickBackground(index) {
+  settings.pick = { index, month: thisMonth() };
   saveSettings();
-  const image = CONFIG.backgrounds[settings.bg];
-  const upright = window.matchMedia("(orientation: portrait)").matches && CONFIG.portrait[image];
-  $("#bg").style.backgroundImage = `url("${upright || image}")`;
-  $("#thumbs").replaceChildren(...CONFIG.backgrounds.map((url, n) => {
+  showBackground();
+}
+// Random photo, never the one already showing
+function shuffleBackground() {
+  const others = CONFIG.backgrounds.map((_, n) => n).filter(n => n !== currentBackground());
+  pickBackground(others[Math.floor(Math.random() * others.length)]);
+}
+// Small preview images, so settings does not download every full photo
+function buildThumbs() {
+  $("#thumbs").replaceChildren(...CONFIG.backgrounds.map((photo, n) => {
     const b = document.createElement("button");
-    b.style.backgroundImage = `url("${url}")`;
-    b.className = n === settings.bg ? "active" : "";
+    b.style.backgroundImage = `url("backgrounds/thumbs/${photo.file.split("/").pop()}")`;
     b.setAttribute("aria-label", `Background ${n + 1}`);
-    b.onclick = e => { e.stopPropagation(); setBackground(n); };
+    b.onclick = () => pickBackground(n);
     return b;
   }));
 }
@@ -531,6 +562,7 @@ function setBackground(i) {
 $$("[data-mode]").forEach(b => b.onclick = () => setMode(b.dataset.mode));
 $("#start").onclick = toggle;
 $("#reset").onclick = () => setMode(mode);
+$("#shuffle").onclick = shuffleBackground;
 $("#wake").onclick = () => { settings.awake = !settings.awake; saveSettings(); syncWakeLock(); };
 $("#full").onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
 $("#musicBtn").onclick = () => {
@@ -571,11 +603,13 @@ document.addEventListener("keydown", e => {
 
 /* ---------- Start up ---------- */
 // Swap the image when a phone is rotated
-window.matchMedia("(orientation: portrait)").addEventListener("change", () => setBackground(settings.bg));
+window.matchMedia("(orientation: portrait)").addEventListener("change", showBackground);
 // iPhones do not allow web pages to go fullscreen, so hide that button there
 if (!document.fullscreenEnabled) $("#full").hidden = true;
 $("#brand").textContent = CONFIG.name;
-setBackground(settings.bg);
+buildThumbs();
+showBackground();
+setInterval(showBackground, 60 * 60000);   // catches a new month if the tab stays open
 setupSpotify();
 syncWakeLock();
 renderLogin();
